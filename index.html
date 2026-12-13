@@ -196,7 +196,7 @@
       modelFile: "./model.glb",  // 모델 변경시 여기!
       imageFile: "./background.png", // 이미지 변경시 여기!
 
-      modelSize: 5.0,       // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (마커 버전과 같은 방식)
+      modelSize: 4.25,       // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (마커 버전과 같은 방식)
       eyeHeight: 1.4,       // 폰을 든 높이(m) 사람의 시선값!!! 
       lift: 0.1,            // 바닥에서 오브젝트를 띄우는 높이(m). 0 이면 바닥에 닿는다!!! 피하자!!! 파묻힐 수 있음!
 
@@ -335,8 +335,26 @@
       mouse.set((ev.clientX-r.left)*2/r.width-1,1-(ev.clientY-r.top)*2/r.height);
       ray.setFromCamera(mouse,viewCamera);
     }
+
+    function pair(points){
+      const [a,b]=points.values(), x=b.clientX-a.clientX,y=b.clientY-a.clientY;
+      return {distance:Math.hypot(x,y),angle:Math.atan2(y,x)};
+    }
+    function hold(ev){
+      ev.target.setPointerCapture(ev.pointerId);
+      drag.points.set(ev.pointerId,{clientX:ev.clientX,clientY:ev.clientY});
+      ev.preventDefault();
+    }
     window.addEventListener('pointerdown',ev=>{
-      if(!canvas||!ev.isPrimary||ev.button!==0||ev.target.closest('button'))return;
+      if(!canvas||ev.button!==0||ev.target.closest('button'))return;
+      if(drag){
+        if(drag.points.size!==1||drag.obj===drag.e.imagePlane)return;
+        hold(ev);
+        drag.base=pair(drag.points);
+        drag.size=drag.obj.scale.x;
+        drag.yaw=drag.obj.rotation.y;
+        return;
+      }
       pointerRay(ev);
       let best=Infinity;
       for(const e of active.values()){
@@ -346,26 +364,44 @@
           if(!hit||hit.distance>=best)continue;
           best=hit.distance;
           const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(viewCamera.getWorldDirection(new THREE.Vector3()),hit.point);
-          drag={id:ev.pointerId,e,obj,shift,plane,start:obj.parent.worldToLocal(hit.point.clone()),initial:shift.clone()};
+          obj.userData.originalScale??=obj.scale.x;
+          drag={points:new Map(),e,obj,shift,plane,start:obj.parent.worldToLocal(hit.point.clone()),initial:shift.clone()};
         }
       }
-      if(drag){ev.target.setPointerCapture(ev.pointerId);ev.preventDefault()}
-    },true);
+      if(drag)hold(ev);
+    },{capture:true,passive:false});
     window.addEventListener('pointermove',ev=>{
-      if(!drag||drag.id!==ev.pointerId||drag.e.disposed)return;
+      if(!drag?.points.has(ev.pointerId)||drag.e.disposed)return;
+      ev.preventDefault();
+      const {e,obj,shift,plane,start,initial,points}=drag;
+      points.set(ev.pointerId,{clientX:ev.clientX,clientY:ev.clientY});
+      if(points.size===2){
+        const now=pair(points),base=drag.base;
+        if(now.distance<8)return;
+        if(base.distance<8){drag.base=now;return}
+        const s=obj.userData.originalScale;
+        obj.scale.setScalar(Math.max(.2*s,Math.min(3*s,drag.size*now.distance/base.distance)));
+        if(obj===e.fit)obj.rotation.y=drag.yaw+base.angle-now.angle;
+        return;
+      }
+      if(!start)return;
       pointerRay(ev);
-      const {e,obj,shift,plane,start,initial}=drag;
       const p=ray.ray.intersectPlane(plane,new THREE.Vector3());
       if(p){
-        const d=obj.parent.worldToLocal(p).sub(start);
-        if(obj!==e.fit)d.z=0;
-        shift.copy(initial).add(d);layoutPanels(e);
+        const delta=obj.parent.worldToLocal(p).sub(start);
+        if(obj!==e.fit)delta.z=0;
+        shift.copy(initial).add(delta);layoutPanels(e);
       }
-      ev.preventDefault();
     },{capture:true,passive:false});
     for(const name of ['pointerup','pointercancel','lostpointercapture'])window.addEventListener(name,ev=>{
-      if(drag?.id===ev.pointerId)drag=null;
+      if(!drag?.points.delete(ev.pointerId))return;
+      if(!drag.points.size){drag=null;return}
+      pointerRay(drag.points.values().next().value);
+      const p=ray.ray.intersectPlane(drag.plane,new THREE.Vector3());
+      drag.start=p&&drag.obj.parent.worldToLocal(p);
+      drag.initial=drag.shift.clone();
     },true);
+    window.addEventListener('blur',()=>{drag=null});
     function addEntry(o) {
       const root = new THREE.Group();      
       const content = new THREE.Group();   
