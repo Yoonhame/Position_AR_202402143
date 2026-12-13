@@ -21,6 +21,7 @@
     }
 
     body {
+      touch-action: none;
       margin: 0;
       background: #000;
       overflow: hidden;
@@ -128,7 +129,6 @@
     const cfg = {
       modelFile: "./model.glb",  // 모델 변경시 여기!
       imageFile: "./background.png", // 이미지 변경시 여기!
-      videoFile: "./background.mp4", // 영상 변경시 여기!!!
 
       modelSize: 5.0,       // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (마커 버전과 같은 방식)
       eyeHeight: 1.4,       // 폰을 든 높이(m) 사람의 시선값!!! 
@@ -136,11 +136,10 @@
 
       panelWidth: 3.0,      // 이미지/영상 가로 길이(m)
       panelGap: 0.15,       // 영상과 이미지 사이 간격(m)
-      panelOffset: 1.2,     // 오브젝트와 같이 있을 때, 이미지와 영상이 우측으로 표출되는 거리(m)
+      panelOffset: 3.6,     // 오브젝트와 같이 있을 때, 이미지와 영상이 우측으로 표출되는 거리(m)
 
       loadRadius: 30,       // 이 거리(m) 안이면 glb/이미지 불러오기
       unloadRadius: 50,     // 이 거리(m) 밖이면 제거 (깜빡임 방지 여유)
-      videoRadius: 15,      // 이 거리(m) 안의 가장 가까운 오브젝트 1개만 영상 재생
 
       gpsMinAccuracy: 30,   // 오차가 이 값(m)보다 큰 GPS 값은 무시
       gpsMinDistance: 2     // 거리(m) 미만 이동은 위치 갱신 안 함
@@ -158,7 +157,6 @@
     const gltfLoader = new GLTFLoader();
     const textureLoader = new THREE.TextureLoader();
 
-    const videoState = { id: null, video: null, texture: null, plane: null };
     let soundEnabled = false;
 
     const camWorld = new THREE.Vector3();
@@ -228,131 +226,130 @@
 
 
     // 영상
-    function clearVideo() {
-      if (videoState.video) {
-        videoState.video.pause();
-        videoState.video.removeAttribute("src");
-        videoState.video.load();
+
+    // 유리 충격음과 떨어지는 파편음을 한 번 합성해 재사용합니다.
+    let audio, track, source;
+    function glassBuffer(ctx){
+      const rate=ctx.sampleRate, b=ctx.createBuffer(1,Math.ceil(rate*1.65),rate), d=b.getChannelData(0);
+      let seed=8451;
+      const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+      let prev=0;
+      for(let i=0;i<d.length;i++){
+        const t=i/rate,n=rand()*2-1;
+        d[i]=.46*Math.sin(6.283*t*150)*Math.exp(-30*t)+.55*n*Math.exp(-55*t)+.19*(n-prev)*Math.exp(-7*t);
+        prev=n;
       }
-      if (videoState.plane) {
-        if (videoState.plane.parent) videoState.plane.parent.remove(videoState.plane);
-        videoState.plane.geometry.dispose();
-        videoState.plane.material.dispose();
-      }
-      if (videoState.texture) videoState.texture.dispose();
-
-      const entry = active.get(videoState.id);
-      if (entry) entry.videoPlane = null;
-
-      videoState.id = null;
-      videoState.video = null;
-      videoState.texture = null;
-      videoState.plane = null;
-      soundButton.style.display = "none";
-    }
-
-    function updateSoundButton() {
-      soundButton.textContent = soundEnabled ? "소리 끄기" : "소리 켜기";
-    }
-
-    function startVideo(entry) {
-      if (videoState.id === entry.o.id) return;
-      clearVideo();
-
-      const video = document.createElement("video");
-      video.crossOrigin = "anonymous";
-      video.src = cfg.videoFile;
-      video.loop = true;
-      video.muted = !soundEnabled;   // 자동 재생을 위해 기본 음소거
-      video.playsInline = true;
-      video.preload = "auto";
-      video.setAttribute("playsinline", "");
-      video.setAttribute("webkit-playsinline", "");
-
-      videoState.id = entry.o.id;
-      videoState.video = video;
-
-      video.addEventListener("loadedmetadata", () => {
-        if (videoState.video !== video) return;           
-        if (!video.videoWidth || !video.videoHeight) {
-          entry.fail.video = true;
-          clearVideo();
-          return;
+      for(let k=0;k<116;k++){
+        const start=k<48?rand()**2*.13:.11+rand()**2*1.2;
+        const amp=(.04+.13*rand())*Math.exp(-1.65*start),f=1150+rand()*5100;
+        const decay=11+rand()*39;
+        for(let i=Math.floor(start*rate),j=0;i<d.length&&j<rate*.35;i++,j++){
+          const t=j/rate,p=6.283*f*t;
+          d[i]+=amp*Math.exp(-decay*t)*(Math.sin(p)+.38*Math.sin(1.49*p)+.45*(rand()-.5)*Math.exp(-300*t));
         }
-
-        const texture = new THREE.VideoTexture(video);
-        texture.colorSpace = THREE.SRGBColorSpace;
-
-        const w = cfg.panelWidth;
-        const h = w * video.videoHeight / video.videoWidth;
-
-        const plane = new THREE.Mesh(
-          new THREE.PlaneGeometry(w, h),
-          new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
-        );
-
-        entry.videoPlane = plane;
-        entry.videoH = h;
-        entry.panels.add(plane);
-        layoutPanels(entry);
-
-        videoState.texture = texture;
-        videoState.plane = plane;
-
-        soundButton.style.display = "block";
-        updateSoundButton();
-
-        video.play().catch((error) => {
-          console.log("영상 재생 오류:", error);
-        });
-      });
-
-      video.addEventListener("error", () => {
-        if (videoState.video !== video) return;
-        entry.fail.video = true;      // 영상 없음: 건너뜀
-        clearVideo();
-      });
-
-      video.load();
+      }
+      let peak=0;
+      for(const v of d)peak=Math.max(peak,Math.abs(v));
+      for(let i=0;i<d.length;i++)d[i]*=.86/peak;
+      return b;
     }
-
-    soundButton.addEventListener("click", async () => {
-      if (!videoState.video) return;
-      soundEnabled = !soundEnabled;
-      videoState.video.muted = !soundEnabled;
-      updateSoundButton();
-      try { await videoState.video.play(); } catch (e) { console.log("영상 재생 오류:", e); }
+    
+    function soundtrack(ctx,duration){
+      const rate=ctx.sampleRate,b=ctx.createBuffer(1,Math.ceil(duration*rate),rate),d=b.getChannelData(0);
+      const at=f=>Math.round(rate*f/24);
+      d.set(glassBuffer(ctx).getChannelData(0),at(46));
+      let seed=172;
+      function noise(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/2147483648-1;}
+      // 거친 숨과 낮은 목소리를 두 번 나누어 합성
+      for(const [frame,len,base] of [[55,1.53,86],[96,1.78,73]]){
+        let phase=0,low=0,slow=0;
+        for(let j=0;j<len*rate;j++){
+          const t=j/rate,u=t/len,s=Math.sin,env=Math.sin(Math.PI*u)**.72;
+          const f=base+19*s(4.7*u)+3*s(31*t)+2*s(79*t)+noise()*5;
+          phase+=6.283185*f/rate;
+          low+=.22*(noise()-low);slow+=.07*(low-slow);
+          let voice=0;
+          for(let k=1;k<=22;k++){
+            const hz=k*f;
+            const w=.38/k+.23*Math.exp(-(((hz-470-120*env)/135)**2))+.11*Math.exp(-(((hz-1090)/185)**2));
+            voice+=w*s(k*phase+.27*k*k);
+          }
+          d[at(frame)+j]+=env*(.27*Math.tanh(voice*1.6+.23*s(phase*.5))+.15*(low-slow))*(.82+.18*s(108*t));
+        }
+      }
+      for(const [i,frame] of [72,86,100,114,128].entries()){
+        let low=0;
+        for(let j=0;j<rate*.36;j++){
+          const t=j/rate,n=noise();low+=.09*(n-low);
+          const thud=Math.sin(6.283*(122-110*t+i%2*15)*t)*Math.exp(-22*t);
+          d[at(frame)+j]+=(.38*thud+.68*low*Math.exp(-15*t)+.085*n*Math.exp(-42*t))*(i===4?.65:1);
+        }
+      }
+      for(let i=0;i<d.length;i++)d[i]=.91*Math.tanh(d[i]*1.4);
+      return b;
+    }
+    function stopFX(){if(source){source.stop();source.disconnect();source=null;}}
+    function syncFX(actionClock){
+      if(!soundEnabled||document.hidden||!actionClock||audio?.state!=='running'){stopFX();return;}
+      const time=actionClock.time;
+      if(source&&Math.abs(audio.currentTime-source.origin-time)<.075)return;
+      stopFX();
+      track??=soundtrack(audio,actionClock.getClip().duration);
+      source=audio.createBufferSource();source.buffer=track;source.connect(audio.destination);
+      source.origin=audio.currentTime-time;
+      source.start(0,time);
+    }
+    soundButton.style.display='block';
+    soundButton.setAttribute('aria-pressed','false');
+    soundButton.addEventListener('click',async()=>{
+      if(soundEnabled){soundEnabled=false;stopFX();}
+      else{
+        try{
+          audio??=new (window.AudioContext||window.webkitAudioContext)();
+          await audio.resume();
+          track??=soundtrack(audio,6);
+          soundEnabled=true;
+        }catch{soundButton.textContent='소리 다시 켜기';return;}
+      }
+      soundButton.textContent=soundEnabled?'소리 끄기':'소리 켜기';
+      soundButton.setAttribute('aria-pressed',String(soundEnabled));
     });
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)stopFX();});
 
-    function updateVideoTarget() {
-      let best = null;
-      active.forEach((e) => {
-        if (e.o.d <= cfg.videoRadius && !e.fail.video && (!best || e.o.d < best.o.d)) best = e;
-      });
-
-      const cur = videoState.id !== null ? active.get(videoState.id) : null;
-
-      if (cur && cur.o.d <= cfg.videoRadius + 5 && !cur.fail.video) {
-        if (best && best !== cur && best.o.d < cur.o.d - 3) startVideo(best);
-        return;
-      }
-
-      if (best) startVideo(best);
-      else clearVideo();
+    window.addEventListener('pagehide',stopFX);
+    const ray=new THREE.Raycaster(), mouse=new THREE.Vector2();
+    let viewCamera,canvas,drag=null;
+    const offset=new THREE.Vector2();
+    function pointerRay(ev){
+      const r=canvas.getBoundingClientRect();
+      mouse.set((ev.clientX-r.left)*2/r.width-1,1-(ev.clientY-r.top)*2/r.height);
+      ray.setFromCamera(mouse,viewCamera);
     }
-
-
-    function layoutPanels(e) {
-      const base = e.o.lift;
-      const x = e.hasModel ? cfg.panelOffset : 0;
-
-      if (e.imagePlane) {
-        e.imagePlane.position.set(x, base + e.imgH / 2, 0);
+    window.addEventListener('pointerdown',ev=>{
+      if(!canvas||!ev.isPrimary||ev.button!==0||ev.target.closest('button'))return;
+      pointerRay(ev);
+      for(const e of active.values()){
+        if(!e.imagePlane)continue;
+        const hit=ray.intersectObject(e.imagePlane,false)[0];
+        if(!hit)continue;
+        const local=e.panels.worldToLocal(hit.point);
+        drag={id:ev.pointerId,e,dx:local.x-offset.x,dy:local.y-offset.y};
+        ev.target.setPointerCapture(ev.pointerId);ev.preventDefault();break;
       }
-      if (e.videoPlane) {
-        const below = e.imgH ? e.imgH + cfg.panelGap : 0;
-        e.videoPlane.position.set(x, base + below + e.videoH / 2, 0);
-      }
+    },true);
+    window.addEventListener('pointermove',ev=>{
+      if(!drag||drag.id!==ev.pointerId||drag.e.disposed)return;
+      pointerRay(ev);
+      const e=drag.e, localRay=ray.ray.clone().applyMatrix4(e.panels.matrixWorld.clone().invert());
+      const point=localRay.intersectPlane(new THREE.Plane(new THREE.Vector3(0,0,1),0),new THREE.Vector3());
+      if(point){offset.set(point.x-drag.dx,point.y-drag.dy);layoutPanels(e);}
+      ev.preventDefault();
+    },{capture:true,passive:false});
+    for(const name of ['pointerup','pointercancel','lostpointercapture'])window.addEventListener(name,ev=>{
+      if(drag?.id===ev.pointerId)drag=null;
+    },true);
+    function layoutPanels(e){
+      if(e.imagePlane)e.imagePlane.position.set(cfg.panelOffset+offset.x,e.o.lift+e.imgH/2+offset.y,0);
     }
 
     function addEntry(o) {
@@ -412,6 +409,7 @@
             entry.mixer = new THREE.AnimationMixer(model);
             gltf.animations.forEach((clip) => {
               const action = entry.mixer.clipAction(clip);
+              entry.action = action;
               action.setLoop(THREE.LoopRepeat, Infinity);
               action.reset().play();
             });
@@ -454,7 +452,7 @@
       if (!e) return;
 
       e.disposed = true;
-      if (videoState.id === id) clearVideo();
+      stopFX(); drag=null;
 
       // 거리 밖으로 제거될 때 애니메이션 참조도 해제합니다.
       if (e.mixer) {
@@ -482,7 +480,7 @@
         }
       });
 
-      updateVideoTarget();
+
       renderStatus();
     }
 
@@ -538,12 +536,18 @@
 
         // 이미지/영상이 사용자 쪽을 바라보게 회전
         app.scene.onBeforeRender = (renderer, scene, camera) => {
+          viewCamera=camera; canvas=renderer.domElement;
           const now = performance.now();
           const delta = lastAnimationTime === null ? 0
             : Math.min(Math.max((now - lastAnimationTime) / 1000, 0), 0.1);
           lastAnimationTime = now;
           active.forEach((e) => {
-            if (e.mixer && !e.disposed) e.mixer.update(delta);
+            
+            if(e.mixer && !e.disposed && e.action){
+              
+              e.mixer.update(delta);
+              syncFX(e.action);
+            }
           });
           // onBeforeRender에서 변경한 위치를 이번 프레임에 반영합니다.
           scene.updateMatrixWorld(true);
@@ -551,6 +555,7 @@
           active.forEach((e) => {
             e.root.getWorldPosition(objWorld);
             e.panels.rotation.y = Math.atan2(camWorld.x - objWorld.x, camWorld.z - objWorld.z);
+            e.panels.updateMatrixWorld(true);
           });
         };
 
