@@ -58,7 +58,7 @@
       font-size: 17px;
     }
 
-    #soundButton {
+    #soundButton { white-space:nowrap;
       display: none;
       position: fixed;
       top: 60px;
@@ -111,7 +111,7 @@
   <div id="status">AR 준비 중...</div>
 
   <button id="startButton">카메라 시작</button>
-  <button id="soundButton">소리 켜기</button>
+  <button id="soundButton">영상 소리 켜기</button>
 
   <div id="controls">
     <button id="lamp" aria-pressed="false">손전등 켜기</button><button id="reset">초기화</button>
@@ -223,7 +223,7 @@
     const gltfLoader = new GLTFLoader();
     const textureLoader = new THREE.TextureLoader();
 
-    let soundEnabled = false;
+    
 
     const camWorld = new THREE.Vector3();
     const objWorld = new THREE.Vector3();
@@ -283,7 +283,7 @@
 
       let missing = 0;
       active.forEach((e) => {
-        if (e.fail.model || e.fail.image) missing++;
+        if (e.fail.model || e.fail.image || video.error) missing++;
       });
       parts.push("표시 " + active.size + "/" + objects.length + (missing ? " 파일 없음" : ""));
 
@@ -293,99 +293,43 @@
 
     // 영상
 
-    // 유리 충격음과 떨어지는 파편음을 한 번 합성해 재사용합니다.
-    let audio, track, source;
-    function glassBuffer(ctx){
-      const rate=ctx.sampleRate, b=ctx.createBuffer(1,Math.ceil(rate*1.65),rate), d=b.getChannelData(0);
-      let seed=8451;
-      const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-      let prev=0;
-      for(let i=0;i<d.length;i++){
-        const t=i/rate,n=rand()*2-1;
-        d[i]=.46*Math.sin(6.283*t*150)*Math.exp(-30*t)+.55*n*Math.exp(-55*t)+.19*(n-prev)*Math.exp(-7*t);
-        prev=n;
-      }
-      for(let k=0;k<116;k++){
-        const start=k<48?rand()**2*.13:.11+rand()**2*1.2;
-        const amp=(.04+.13*rand())*Math.exp(-1.65*start),f=1150+rand()*5100;
-        const decay=11+rand()*39;
-        for(let i=Math.floor(start*rate),j=0;i<d.length&&j<rate*.35;i++,j++){
-          const t=j/rate,p=6.283*f*t;
-          d[i]+=amp*Math.exp(-decay*t)*(Math.sin(p)+.38*Math.sin(1.49*p)+.45*(rand()-.5)*Math.exp(-300*t));
-        }
-      }
-      let peak=0;
-      for(const v of d)peak=Math.max(peak,Math.abs(v));
-      for(let i=0;i<d.length;i++)d[i]*=.86/peak;
-      return b;
-    }
-    
-    function soundtrack(ctx,duration){
-      const rate=ctx.sampleRate,b=ctx.createBuffer(1,Math.ceil(duration*rate),rate),d=b.getChannelData(0);
-      const at=f=>Math.round(rate*f/24);
-      d.set(glassBuffer(ctx).getChannelData(0),at(46));
-      let seed=172;
-      function noise(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/2147483648-1;}
-      // 거친 숨과 낮은 목소리를 두 번 나누어 합성
-      for(const [frame,len,base] of [[55,1.53,86],[96,1.78,73]]){
-        let phase=0,low=0,slow=0;
-        for(let j=0;j<len*rate;j++){
-          const t=j/rate,u=t/len,s=Math.sin,env=Math.sin(Math.PI*u)**.72;
-          const f=base+19*s(4.7*u)+3*s(31*t)+2*s(79*t)+noise()*5;
-          phase+=6.283185*f/rate;
-          low+=.22*(noise()-low);slow+=.07*(low-slow);
-          let voice=0;
-          for(let k=1;k<=22;k++){
-            const hz=k*f;
-            const w=.38/k+.23*Math.exp(-(((hz-470-120*env)/135)**2))+.11*Math.exp(-(((hz-1090)/185)**2));
-            voice+=w*s(k*phase+.27*k*k);
-          }
-          d[at(frame)+j]+=env*(.27*Math.tanh(voice*1.6+.23*s(phase*.5))+.15*(low-slow))*(.82+.18*s(108*t));
-        }
-      }
-      for(const [i,frame] of [72,86,100,114,128].entries()){
-        let low=0;
-        for(let j=0;j<rate*.36;j++){
-          const t=j/rate,n=noise();low+=.09*(n-low);
-          const thud=Math.sin(6.283*(122-110*t+i%2*15)*t)*Math.exp(-22*t);
-          d[at(frame)+j]+=(.38*thud+.68*low*Math.exp(-15*t)+.085*n*Math.exp(-42*t))*(i===4?.65:1);
-        }
-      }
-      for(let i=0;i<d.length;i++)d[i]=.91*Math.tanh(d[i]*1.4);
-      return b;
-    }
-    function stopFX(){if(source){source.stop();source.disconnect();source=null;}}
-    function syncFX(actionClock){
-      if(!soundEnabled||document.hidden||!actionClock||audio?.state!=='running'){stopFX();return;}
-      const time=actionClock.time;
-      if(source&&Math.abs(audio.currentTime-source.origin-time)<.075)return;
-      stopFX();
-      track??=soundtrack(audio,actionClock.getClip().duration);
-      source=audio.createBufferSource();source.buffer=track;source.connect(audio.destination);
-      source.origin=audio.currentTime-time;
-      source.start(0,time);
-    }
-    soundButton.style.display='block';
-    soundButton.setAttribute('aria-pressed','false');
-    soundButton.addEventListener('click',async()=>{
-      if(soundEnabled){soundEnabled=false;stopFX();}
-      else{
-        try{
-          audio??=new (window.AudioContext||window.webkitAudioContext)();
-          await audio.resume();
-          track??=soundtrack(audio,6);
-          soundEnabled=true;
-        }catch{soundButton.textContent='소리 다시 켜기';return;}
-      }
-      soundButton.textContent=soundEnabled?'소리 끄기':'소리 켜기';
-      soundButton.setAttribute('aria-pressed',String(soundEnabled));
-    });
-    document.addEventListener('visibilitychange',()=>{if(document.hidden)stopFX();});
 
-    window.addEventListener('pagehide',stopFX);
-    const ray=new THREE.Raycaster(), mouse=new THREE.Vector2();
+    const video=document.createElement('video');
+    video.playsInline=true;video.loop=true;video.muted=true;video.preload='metadata';
+    video.setAttribute('webkit-playsinline','');
+    video.src='./background.mp4';
+    function label(){
+      soundButton.style.display=active.size?'block':'none';
+      soundButton.setAttribute('aria-pressed',String(!video.muted));
+      soundButton.textContent=video.error?'영상 불러오기 실패':video.paused?'영상 재생 · 소리 켜기':video.muted?'영상 소리 켜기':'영상 소리 끄기';
+    }
+    function resume(){
+      if(active.size&&!document.hidden)video.play().catch(label);
+    }
+    soundButton.onclick=()=>{
+      video.muted=video.paused?false:!video.muted;
+      video.play().catch(()=>{video.muted=true;label()});label();
+    };
+    for(const name of ['playing','pause','error','volumechange'])video.addEventListener(name,label);
+    document.addEventListener('visibilitychange',()=>document.hidden?video.pause():resume());
+    window.addEventListener('pagehide',()=>video.pause());
+    window.addEventListener('pageshow',resume);
+    function addVideo(e){
+      if(e.disposed||e.videoPlane||!video.videoWidth)return;
+      const map=new THREE.VideoTexture(video);
+      map.colorSpace=THREE.SRGBColorSpace;
+      e.videoH=cfg.panelWidth*video.videoHeight/video.videoWidth;
+      e.videoPlane=new THREE.Mesh(new THREE.PlaneGeometry(cfg.panelWidth,e.videoH),
+        new THREE.MeshBasicMaterial({map,side:THREE.DoubleSide,toneMapped:false}));
+      e.panels.add(e.videoPlane);layoutPanels(e);
+    }
+    video.addEventListener('loadedmetadata',()=>active.forEach(addVideo));
+    function layoutPanels(e){
+      if(e.imagePlane)e.imagePlane.position.set(cfg.panelOffset,e.o.lift+e.imgH/2,0).add(e.photoShift);
+      if(e.videoPlane)e.videoPlane.position.set(cfg.panelOffset,e.o.lift+e.imgH+cfg.panelGap+e.videoH/2,0).add(e.movieShift);
+    }
+    const ray=new THREE.Raycaster(),mouse=new THREE.Vector2();
     let viewCamera,canvas,drag=null;
-    const offset=new THREE.Vector2();
     function pointerRay(ev){
       const r=canvas.getBoundingClientRect();
       mouse.set((ev.clientX-r.left)*2/r.width-1,1-(ev.clientY-r.top)*2/r.height);
@@ -394,30 +338,34 @@
     window.addEventListener('pointerdown',ev=>{
       if(!canvas||!ev.isPrimary||ev.button!==0||ev.target.closest('button'))return;
       pointerRay(ev);
+      let best=Infinity;
       for(const e of active.values()){
-        if(!e.imagePlane)continue;
-        const hit=ray.intersectObject(e.imagePlane,false)[0];
-        if(!hit)continue;
-        const local=e.panels.worldToLocal(hit.point);
-        drag={id:ev.pointerId,e,dx:local.x-offset.x,dy:local.y-offset.y};
-        ev.target.setPointerCapture(ev.pointerId);ev.preventDefault();break;
+        for(const [obj,shift] of [[e.imagePlane,e.photoShift],[e.videoPlane,e.movieShift],[e.fit,e.fit?.position]]){
+          if(!obj)continue;
+          const hit=ray.intersectObject(obj,true)[0];
+          if(!hit||hit.distance>=best)continue;
+          best=hit.distance;
+          const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(viewCamera.getWorldDirection(new THREE.Vector3()),hit.point);
+          drag={id:ev.pointerId,e,obj,shift,plane,start:obj.parent.worldToLocal(hit.point.clone()),initial:shift.clone()};
+        }
       }
+      if(drag){ev.target.setPointerCapture(ev.pointerId);ev.preventDefault()}
     },true);
     window.addEventListener('pointermove',ev=>{
       if(!drag||drag.id!==ev.pointerId||drag.e.disposed)return;
       pointerRay(ev);
-      const e=drag.e, localRay=ray.ray.clone().applyMatrix4(e.panels.matrixWorld.clone().invert());
-      const point=localRay.intersectPlane(new THREE.Plane(new THREE.Vector3(0,0,1),0),new THREE.Vector3());
-      if(point){offset.set(point.x-drag.dx,point.y-drag.dy);layoutPanels(e);}
+      const {e,obj,shift,plane,start,initial}=drag;
+      const p=ray.ray.intersectPlane(plane,new THREE.Vector3());
+      if(p){
+        const d=obj.parent.worldToLocal(p).sub(start);
+        if(obj!==e.fit)d.z=0;
+        shift.copy(initial).add(d);layoutPanels(e);
+      }
       ev.preventDefault();
     },{capture:true,passive:false});
     for(const name of ['pointerup','pointercancel','lostpointercapture'])window.addEventListener(name,ev=>{
       if(drag?.id===ev.pointerId)drag=null;
     },true);
-    function layoutPanels(e){
-      if(e.imagePlane)e.imagePlane.position.set(cfg.panelOffset+offset.x,e.o.lift+e.imgH/2+offset.y,0);
-    }
-
     function addEntry(o) {
       const root = new THREE.Group();      
       const content = new THREE.Group();   
@@ -440,7 +388,7 @@
 
 
       locar.add(root, o.lng, o.lat, 0);
-      active.set(o.id, entry);
+      entry.photoShift=new THREE.Vector3();entry.movieShift=new THREE.Vector3();active.set(o.id, entry);addVideo(entry);label();resume();
 
       // 3D 모델
       gltfLoader.load(
@@ -467,7 +415,7 @@
           fit.scale.setScalar(o.modelSize / maxDimension);
           fit.position.y = o.lift;
           fit.add(model);
-          content.add(fit);
+          entry.fit=fit;content.add(fit);
 
           // GLB에 들어 있는 클립을 함께 반복 재생합니다.
           if (gltf.animations && gltf.animations.length > 0) {
@@ -518,7 +466,7 @@
       if (!e) return;
 
       e.disposed = true;
-      stopFX(); drag=null;
+      video.pause();video.muted=true;soundButton.style.display="none";drag=null;
 
       // 거리 밖으로 제거될 때 애니메이션 참조도 해제합니다.
       if (e.mixer) {
@@ -612,7 +560,7 @@
             if(e.mixer && !e.disposed && e.action){
               
               e.mixer.update(delta);
-              syncFX(e.action);
+              
             }
           });
           // onBeforeRender에서 변경한 위치를 이번 프레임에 반영합니다.
